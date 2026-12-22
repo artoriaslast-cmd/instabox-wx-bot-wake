@@ -1,0 +1,95 @@
+name: instabox-wx-bot-wake
+
+# Keeps the Instabox free machine (wx-bot / wechat-selkies) awake during 09:00-22:00 Asia/Shanghai
+# without needing any local computer online. It only sends HTTP GETs to the machine's harmless
+# public wake endpoint (port 8080); Instabox wakes an idle-paused machine on a public-port request.
+#
+#  - morning jobs: wake it for the 09:00-22:00 window
+#  - 16:20 CST job: watch until 22:05 CST; the free plan caps a run at 480 min and then has a
+#    5-20 min cooldown (answers 409), this loop wakes the machine as soon as cooldown ends.
+
+on:
+  schedule:
+    - cron: '45 0 * * *'   # 08:45 Asia/Shanghai
+    - cron: '55 0 * * *'   # 08:55 Asia/Shanghai
+    - cron: '5 1 * * *'    # 09:05 Asia/Shanghai
+    - cron: '20 8 * * *'   # 16:20 Asia/Shanghai (watch through 22:05)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: instabox-wake
+  cancel-in-progress: false
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wake / watch Instabox machine via public wake port
+        env:
+          WAKE_URL: https://8080-agrjs3fgqas5bpd7uqwcukslee.instabox.tech/
+        run: |
+          python3 - <<'PY'
+          import os, sys, time, urllib.request, urllib.error
+          from datetime import datetime, timedelta, timezone
+
+          CST = timezone(timedelta(hours=8))
+          url = os.environ["WAKE_URL"]
+
+          def ping():
+              req = urllib.request.Request(url, headers={"User-Agent": "wx-bot-wake/1.0"})
+              try:
+                  with urllib.request.urlopen(req, timeout=150) as r:
+                      r.read()
+                      return r.status
+              except urllib.error.HTTPError as e:
+                  return e.code
+              except Exception as e:
+                  print("err", repr(e), flush=True)
+                  return 0
+
+          def log(msg):
+              print(datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+          now = datetime.now(CST)
+          log("start")
+
+          if now.hour < 12:
+              # Morning: make sure the machine is running for the 09:00-22:00 window.
+              deadline = time.time() + 45 * 60
+              while time.time() < deadline:
+                  code = ping()
+                  log("ping -> %s" % code)
+                  if code == 200:
+                      log("machine is awake")
+                      sys.exit(0)
+                  time.sleep(60 if code in (409, 503) else 15)
+              log("gave up waking after 45 min")
+              sys.exit(1)
+
+          # Afternoon watch: poll about once a minute until 22:05 CST.
+          end = now.replace(hour=22, minute=5, second=0, microsecond=0)
+          last = None
+          while datetime.now(CST) < end:
+              code = ping()
+              if code != last:
+                  log("ping -> %s" % code)
+                  last = code
+              time.sleep(55)
+          log("watch finished")
+          PY
+
+      - name: Keep the scheduled workflow active (daily empty commit)
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '20 8 * * *'
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "keepalive $(date -u +%F)"
+          git pull --rebase || true
+          git push || true

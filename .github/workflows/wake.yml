@@ -10,6 +10,7 @@ name: instabox-wx-bot-wake
 
 on:
   schedule:
+    - cron: '13 6 * * *'   # temp test 14:13 Asia/Shanghai
     - cron: '45 0 * * *'   # 08:45 Asia/Shanghai
     - cron: '55 0 * * *'   # 08:55 Asia/Shanghai
     - cron: '5 1 * * *'    # 09:05 Asia/Shanghai
